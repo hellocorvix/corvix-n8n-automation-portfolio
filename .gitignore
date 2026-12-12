@@ -1,0 +1,5 @@
+.env
+*.key
+credentials*
+.n8n/
+node_modules/
