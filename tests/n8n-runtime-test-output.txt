@@ -1,0 +1,42 @@
+n8n runtime test — 2026-12-12T05:10:33+00:00 — n8n 2.50.9 local, mock endpoints 127.0.0.1:8899 (alert endpoint returns 500 on first hit to prove retry)
+
+== A1 urgent incident ==
+{"ok":true,"idempotencyKey":"email-597883","urgency":"urgent","category":"incident","score":140,"reasons":["service-down language (+45)","explicit urgency (+35)","money at risk (+30)","same-day deadline (+25)","repeated exclamation (+5)"],"respondBy":"2026-12-12T09:15:00.000Z","alertDelivery":"sent","logged":true}
+HTTP 200
+
+== A2 newsletter ==
+{"ok":true,"idempotencyKey":"email-880d41f0","urgency":"low","category":"support","score":-30,"reasons":["bulk/automated mail (-30)"],"respondBy":"2026-12-13T09:00:00.000Z","alertDelivery":"not_required","logged":true}
+HTTP 200
+
+== A3 invalid ==
+{"ok":false,"errors":["from: valid sender email required","subject/text: at least one is required"]}
+HTTP 400
+
+== B1 hot lead ==
+{"ok":true,"leadId":"lead-33db494d","tier":"hot","score":95,"reasons":["company named (+20)","phone/WhatsApp given (+15)","budget stated: $800 (+25)","urgent timeline (+25)","business email domain (+10)"],"respondBy":"2026-12-12T05:25:37.183Z","crmStatus":"stored","notified":true}
+HTTP 200
+
+== B3 spam honeypot ==
+{"ok":false,"errors":["spam: honeypot field filled"]}
+HTTP 400
+
+== mock server log ==
+2026-12-12T05:10:05.051Z /ping hit=1 idem=undefined {}
+2026-12-12T05:10:33.918Z /urgent-email hit=1 idem=email-597883 {"title":"[URGENT/incident] URGENT: site down!!","from":"ops@client.example","preview":"Checkout is not working, payment failed for customers. Need this fixed today.","reasons":["service-down language (+45)","explicit urgency (+35)","money at risk (+
+2026-12-12T05:10:35.977Z /urgent-email hit=2 idem=email-597883 {"title":"[URGENT/incident] URGENT: site down!!","from":"ops@client.example","preview":"Checkout is not working, payment failed for customers. Need this fixed today.","reasons":["service-down language (+45)","explicit urgency (+35)","money at risk (+
+2026-12-12T05:10:36.079Z /email-log hit=1 idem=email-597883 {"valid":true,"errors":[],"from":"ops@client.example","subject":"URGENT: site down!!","text":"Checkout is not working, payment failed for customers. Need this fixed today.","receivedAt":"2026-12-12T09:00:00.000Z","messageId":"m1","idempotencyKey":"em
+2026-12-12T05:10:36.557Z /email-log hit=2 idem=email-880d41f0 {"valid":true,"errors":[],"from":"noreply@news.example","subject":"Weekly newsletter digest","text":"Unsubscribe anytime.","receivedAt":"2026-12-12T09:00:00.000Z","messageId":null,"idempotencyKey":"email-880d41f0","source":"webhook","score":-30,"urge
+2026-12-12T05:10:37.311Z /leads hit=1 idem=lead-33db494d {"valid":true,"errors":[],"leadId":"lead-33db494d","idempotencyKey":"lead-33db494d","name":"Sara Khan","email":"sara@acme.example","phone":"+1-555-0100","company":"Acme Ltd","message":"We need our lead form connected to our CRM with instant WhatsAp
+2026-12-12T05:10:37.387Z /new-lead hit=1 idem=lead-33db494d {"title":"[HOT lead] Sara Khan — Acme Ltd","email":"sara@acme.example","phone":"+1-555-0100","budget":"$800","message":"We need our lead form connected to our CRM with instant WhatsApp alerts and a daily summary for the sales team, please.","reason
+
+== B2 CRM down (real n8n; /leads returns 503, retries x3, human still notified) ==
+{"ok":true,"leadId":"lead-53ac829e","tier":"cold","score":0,"reasons":[],"respondBy":"2026-12-13T05:10:52.776Z","crmStatus":"failed_needs_manual_entry","notified":true}
+HTTP 200
+
+== mock log tail ==
+2026-12-12T05:10:37.387Z /new-lead hit=1 idem=lead-33db494d {"title":"[HOT lead] Sara Khan — Acme Ltd","email":"sara@acme.example","phone":"+1-555-0100","budget":"$800","message":"We need our lead form connected to our CRM with instant WhatsApp alerts and a daily summary for the sales team, please.","reason
+2026-12-12T05:10:50.750Z /ping hit=1 idem=undefined {}
+2026-12-12T05:10:52.937Z /leads hit=1 idem=lead-53ac829e {"valid":true,"errors":[],"leadId":"lead-53ac829e","idempotencyKey":"lead-53ac829e","name":"Bilal","email":"crmdown@gmail.example","phone":null,"company":null,"message":"Need a website","budget":null,"timeline":null,"source":"website","utm":{"source"
+2026-12-12T05:10:54.948Z /leads hit=2 idem=lead-53ac829e {"valid":true,"errors":[],"leadId":"lead-53ac829e","idempotencyKey":"lead-53ac829e","name":"Bilal","email":"crmdown@gmail.example","phone":null,"company":null,"message":"Need a website","budget":null,"timeline":null,"source":"website","utm":{"source"
+2026-12-12T05:10:56.959Z /leads hit=3 idem=lead-53ac829e {"valid":true,"errors":[],"leadId":"lead-53ac829e","idempotencyKey":"lead-53ac829e","name":"Bilal","email":"crmdown@gmail.example","phone":null,"company":null,"message":"Need a website","budget":null,"timeline":null,"source":"website","utm":{"source"
+2026-12-12T05:10:57.038Z /new-lead hit=1 idem=lead-53ac829e {"title":"⚠ CRM FAILED — manual entry: [COLD lead] Bilal","email":"crmdown@gmail.example","phone":null,"budget":null,"message":"Need a website","reasons":[]}

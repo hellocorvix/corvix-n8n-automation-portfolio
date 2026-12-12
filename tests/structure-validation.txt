@@ -1,0 +1,3 @@
+01-urgent-email-triage.json: 16 nodes, 17 edges, 2 HTTP nodes (all retry x3 + error output + REPLACE_ME URL), unique names, all connection targets exist, no secret patterns
+02-lead-capture-crm-notification.json: 14 nodes, 14 edges, 2 HTTP nodes (all retry x3 + error output + REPLACE_ME URL), unique names, all connection targets exist, no secret patterns
+STRUCTURE VALIDATION PASSED
