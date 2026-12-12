@@ -1,0 +1,423 @@
+{
+  "name": "Corvix \u2014 Lead Capture to CRM + Instant Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Lead capture \u2192 CRM + instant alert\nPoint your form at this webhook. Replace the two `REPLACE_ME_` URLs (Google Sheet / Airtable / CRM webhook, and Slack/WhatsApp/email alert). Honeypot spam check, validation, explained scoring, retries x3, idempotency key. If the CRM is down the lead is still sent to a human \u2014 never lost.",
+        "height": 190,
+        "width": 480
+      },
+      "id": "38e93a68-2b06-4b1c-bdec-fff918d6b96d",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "corvix-lead-capture",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "af8288c2-bb41-4760-af5e-fffa9cf58fc2",
+      "name": "Lead Form Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -360,
+        0
+      ],
+      "webhookId": "e7017281-4230-40b5-a60b-544a75839add"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Corvix \u2014 validate a website/form lead before anything touches the CRM.\nreturn $input.all().map(item => {\n  const raw = item.json.body && typeof item.json.body === 'object' ? item.json.body : item.json;\n  const s = v => String(v ?? '').trim();\n  const name = s(raw.name || raw.fullName), email = s(raw.email).toLowerCase();\n  const phone = s(raw.phone || raw.whatsapp).replace(/[^\\d+]/g, '');\n  const errors = [];\n  if (s(raw.website_hp)) errors.push('spam: honeypot field filled');\n  if (!name) errors.push('name: required');\n  if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) errors.push('email: valid address required');\n  if (phone && phone.replace(/\\D/g,'').length < 7) errors.push('phone: too short');\n  if (s(raw.message).length > 5000) errors.push('message: too long');\n  const seed = email + '|' + s(raw.source || 'website') + '|' + s(raw.message).slice(0,120);\n  let h = 5381; for (let i=0;i<seed.length;i++) h = ((h<<5)+h+seed.charCodeAt(i))>>>0;\n  return { json: { valid: errors.length===0, errors, leadId: 'lead-' + h.toString(16),\n    idempotencyKey: 'lead-' + h.toString(16), name, email, phone: phone || null,\n    company: s(raw.company) || null, message: s(raw.message), budget: s(raw.budget) || null,\n    timeline: s(raw.timeline) || null, source: s(raw.source) || 'website',\n    utm: { source: s(raw.utm_source)||null, medium: s(raw.utm_medium)||null, campaign: s(raw.utm_campaign)||null },\n    receivedAt: new Date().toISOString() } };\n});"
+      },
+      "id": "971efee6-a015-4119-8b5f-53907041f822",
+      "name": "Normalize + Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e80bcf06-6bbd-4ebc-bff7-8ebd29f7b458",
+              "leftValue": "={{ String($json.valid) }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1b39efe5-fabe-497f-9c5f-d8e6b5a57f8d",
+      "name": "Valid lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Transparent lead scoring: the reasons travel with the lead into the CRM and the alert.\nreturn $input.all().map(item => {\n  const l = item.json; let score = 0; const reasons = [];\n  const add = (p, why) => { score += p; reasons.push(why + ' (+' + p + ')'); };\n  if (l.company) add(20, 'company named');\n  if (l.phone) add(15, 'phone/WhatsApp given');\n  if (l.budget) add(25, 'budget stated: ' + l.budget);\n  if (/\\b(urgent|asap|this week|immediately|today)\\b/i.test(l.timeline + ' ' + l.message)) add(25, 'urgent timeline');\n  if (l.message.length >= 120) add(10, 'detailed brief');\n  if (!/@(gmail|yahoo|hotmail|outlook)\\./i.test(l.email)) add(10, 'business email domain');\n  const tier = score >= 60 ? 'hot' : score >= 30 ? 'warm' : 'cold';\n  const slaMinutes = { hot: 15, warm: 240, cold: 1440 }[tier];\n  return { json: { ...l, score, tier, reasons, slaMinutes,\n    respondBy: new Date(Date.parse(l.receivedAt) + slaMinutes*60000).toISOString(),\n    notification: { title: '[' + tier.toUpperCase() + ' lead] ' + l.name + (l.company ? ' \u2014 ' + l.company : ''),\n      email: l.email, phone: l.phone, budget: l.budget, message: l.message.slice(0,400), reasons } } };\n});"
+      },
+      "id": "86cddc42-99f8-4e4f-ab4d-ca32a0d86188",
+      "name": "Score + Route Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map(i => ({ json: { ok: false, errors: i.json.errors } }));"
+      },
+      "id": "edcb8255-6a23-4745-9fc8-9b00b44ddd48",
+      "name": "Build Rejection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "be292d7e-6745-4e4c-a2e8-67c58de0325a",
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        600,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://REPLACE_ME_crm-webhook.example.com/leads",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.idempotencyKey || $json.leadId || $json.messageId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "b1027f40-dea0-409e-bfeb-5a2b3ae1d5c6",
+      "name": "Upsert CRM / Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        620,
+        -80
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const l = $('Score + Route Lead').first().json;\nreturn [{ json: { ...l, crmStatus: 'stored', storedAt: new Date().toISOString() } }];"
+      },
+      "id": "82a1df53-e628-4bd3-84fd-1c808169a0b5",
+      "name": "Mark Stored",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// CRM/sheet failed after retries: do NOT drop the lead. Flag it and still notify a human,\n// with the full lead in the notification, so it can be entered by hand and replayed later.\nconst l = $('Score + Route Lead').first().json;\nconst err = $input.first().json;\nreturn [{ json: { ...l, crmStatus: 'failed_needs_manual_entry',\n  crmError: String(err.error?.message || err.message || JSON.stringify(err)).slice(0,500),\n  notification: { ...l.notification, title: '\u26a0 CRM FAILED \u2014 manual entry: ' + l.notification.title } } }];"
+      },
+      "id": "48e9b057-f115-423d-9ffa-c66d6b748758",
+      "name": "Dead Letter (CRM failed)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://REPLACE_ME_notify-webhook.example.com/new-lead",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.idempotencyKey || $json.leadId || $json.messageId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notification) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "38679e4e-f41c-411c-8509-a8ff3a407f80",
+      "name": "Instant Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -80
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const l = $('Score + Route Lead').first().json;\nlet crm = 'unknown';\nfor (const n of ['Mark Stored','Dead Letter (CRM failed)']) { try { const j=$(n).first().json; if (j?.crmStatus) crm=j.crmStatus; } catch(_){} }\nreturn [{ json: { ok: true, leadId: l.leadId, tier: l.tier, score: l.score, reasons: l.reasons,\n  respondBy: l.respondBy, crmStatus: crm, notified: true } }];"
+      },
+      "id": "fb4da1dc-7738-481d-ad7a-f593a3a686c2",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const l = $('Score + Route Lead').first().json;\nlet crm = 'unknown';\nfor (const n of ['Mark Stored','Dead Letter (CRM failed)']) { try { const j=$(n).first().json; if (j?.crmStatus) crm=j.crmStatus; } catch(_){} }\nreturn [{ json: { ok: crm === 'stored', leadId: l.leadId, tier: l.tier, score: l.score, crmStatus: crm,\n  notified: false, error: 'notification endpoint failed after retries \u2014 execution retained in n8n for replay' } }];"
+      },
+      "id": "d37e179b-8285-4705-9bc0-ec2de0427f66",
+      "name": "Notification Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "9afa0ef4-7ce8-4244-8b63-8e1041a216c6",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1580,
+        -80
+      ]
+    }
+  ],
+  "connections": {
+    "Lead Form Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize + Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + Validate": {
+      "main": [
+        [
+          {
+            "node": "Valid lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid lead?": {
+      "main": [
+        [
+          {
+            "node": "Score + Route Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Rejection": {
+      "main": [
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score + Route Lead": {
+      "main": [
+        [
+          {
+            "node": "Upsert CRM / Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert CRM / Sheet": {
+      "main": [
+        [
+          {
+            "node": "Mark Stored",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dead Letter (CRM failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Stored": {
+      "main": [
+        [
+          {
+            "node": "Instant Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter (CRM failed)": {
+      "main": [
+        [
+          {
+            "node": "Instant Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instant Notification": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notification Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notification Failed": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveExecutionProgress": true
+  }
+}

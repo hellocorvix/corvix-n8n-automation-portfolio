@@ -1,0 +1,498 @@
+{
+  "name": "Corvix \u2014 Urgent Client Email Triage + Alert",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Urgent client email triage\nSwap the webhook for a Gmail/IMAP trigger if preferred (same fields). Replace the two `REPLACE_ME_` URLs and the VIP list. Scoring is deterministic and auditable \u2014 every alert says why. Retries x3, idempotency key, dead-letter flag in the log: an urgent email is never silently lost.",
+        "height": 190,
+        "width": 460
+      },
+      "id": "9bd128ba-26ec-4aac-a7ef-f0177a82d3fa",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "corvix-email-triage",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "df2a0499-2695-4809-99f4-70a0edfc2103",
+      "name": "Inbound Email",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -360,
+        0
+      ],
+      "webhookId": "0a65b752-26eb-4e6a-907e-52362f6159d3"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Corvix \u2014 normalize an inbound email from a webhook, Gmail trigger or IMAP trigger.\n// Map your trigger fields to: from, subject, text, receivedAt, messageId (common aliases handled below).\nreturn $input.all().map(item => {\n  const raw = item.json.body && typeof item.json.body === 'object' ? item.json.body : item.json;\n  const from = String(raw.from || raw.sender || raw.fromAddress || '').trim().toLowerCase();\n  const subject = String(raw.subject || '').trim();\n  const text = String(raw.text || raw.textPlain || raw.bodyText || raw.snippet || '').trim();\n  const receivedAt = raw.receivedAt || raw.date || new Date().toISOString();\n  const errors = [];\n  if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(from.replace(/.*<([^>]+)>.*/, '$1'))) errors.push('from: valid sender email required');\n  if (!subject && !text) errors.push('subject/text: at least one is required');\n  if (Number.isNaN(Date.parse(receivedAt))) errors.push('receivedAt: invalid date');\n  // Stable dedupe key so a retried trigger never alerts twice downstream (send it as X-Idempotency-Key).\n  const seed = String(raw.messageId || raw.id || (from + '|' + subject + '|' + receivedAt));\n  let h = 5381; for (let i = 0; i < seed.length; i++) h = ((h << 5) + h + seed.charCodeAt(i)) >>> 0;\n  return { json: { valid: errors.length === 0, errors, from, subject, text: text.slice(0, 4000),\n    receivedAt: new Date(receivedAt).toISOString(), messageId: raw.messageId || raw.id || null,\n    idempotencyKey: 'email-' + h.toString(16), source: raw.source || 'webhook' } };\n});"
+      },
+      "id": "0f0bd812-6159-4ec6-9692-8e370c6821d8",
+      "name": "Normalize + Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "68be7467-d61d-4f67-9089-f3319d151309",
+              "leftValue": "={{ String($json.valid) }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5f69964d-19c4-4294-9eda-64c70307eed9",
+      "name": "Valid email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Corvix \u2014 deterministic urgency scoring. Every point is explained in `reasons`,\n// so the client can audit why an email paged them (no black-box AI call, no per-email cost).\nconst VIP_SENDERS = ['REPLACE_ME_vip@client.example']; // <-- client: add key customers / boss\nconst RULES = [\n  [45, /\\b(down|outage|offline|not working|broken|crash(ed|ing)?|500 error)\\b/i, 'service-down language'],\n  [35, /\\b(urgent|asap|immediately|emergency|right now|critical)\\b/i, 'explicit urgency'],\n  [30, /\\b(payment failed|charged twice|refund|invoice overdue|billing)\\b/i, 'money at risk'],\n  [25, /\\b(today|tonight|within an hour|deadline|before \\d)\\b/i, 'same-day deadline'],\n  [20, /\\b(cancel|cancelling|leaving|switching to|lawyer|legal)\\b/i, 'churn/legal risk'],\n  [15, /\\b(quote|price|proposal|interested in|book a call)\\b/i, 'revenue opportunity'],\n  [-30, /\\b(newsletter|unsubscribe|webinar|digest|no-reply|noreply)\\b/i, 'bulk/automated mail'],\n];\nconst CATEGORIES = [[/\\b(down|outage|broken|error|bug|not working)\\b/i,'incident'],\n  [/\\b(payment|invoice|refund|billing|charged)\\b/i,'billing'],\n  [/\\b(quote|price|proposal|interested|demo)\\b/i,'sales']];\nreturn $input.all().map(item => {\n  const e = item.json, hay = e.subject + '\\n' + e.text + '\\n' + e.from;\n  let score = 0; const reasons = [];\n  for (const [pts, re, why] of RULES) if (re.test(hay)) { score += pts; reasons.push(why + ' (' + (pts>0?'+':'') + pts + ')'); }\n  if (VIP_SENDERS.includes(e.from)) { score += 40; reasons.push('VIP sender (+40)'); }\n  if ((e.subject.match(/!/g) || []).length >= 2) { score += 5; reasons.push('repeated exclamation (+5)'); }\n  const urgency = score >= 60 ? 'urgent' : score >= 30 ? 'high' : score >= 10 ? 'normal' : 'low';\n  const slaMinutes = { urgent: 15, high: 60, normal: 480, low: 1440 }[urgency];\n  const category = (CATEGORIES.find(([re]) => re.test(hay)) || [null,'support'])[1];\n  return { json: { ...e, score, urgency, category, reasons, slaMinutes,\n    respondBy: new Date(Date.parse(e.receivedAt) + slaMinutes*60000).toISOString(),\n    alert: { title: '[' + urgency.toUpperCase() + '/' + category + '] ' + (e.subject || '(no subject)'),\n      from: e.from, preview: e.text.slice(0, 280), reasons, respondBy: new Date(Date.parse(e.receivedAt) + slaMinutes*60000).toISOString() } } };\n});"
+      },
+      "id": "dfca7ed6-7535-4a0a-a8eb-4efa6d4c1d0d",
+      "name": "Classify Urgency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map(i => ({ json: { ok: false, errors: i.json.errors } }));"
+      },
+      "id": "51fda05b-7f21-424f-9b86-54e42bcaa6e5",
+      "name": "Build Rejection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "01193d43-655f-479e-b0c6-4254c73ada7e",
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        600,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8889f8e8-a887-4ba9-8e80-df1dda526fb3",
+              "leftValue": "={{ String(['urgent','high'].includes($json.urgency)) }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "804fa650-82e7-4fcf-b8d6-3f254c2dbcca",
+      "name": "Needs alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        600,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://REPLACE_ME_alert-webhook.example.com/urgent-email",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.idempotencyKey || $json.leadId || $json.messageId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.alert) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "c6084e89-5a97-4abf-9597-a752a46c8078",
+      "name": "Send Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        840,
+        -180
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $('Classify Urgency').first().json;\nreturn [{ json: { ...e, alertDelivery: 'sent', alertedAt: new Date().toISOString() } }];"
+      },
+      "id": "56976423-7b75-48dd-b3df-56c4bcd03ac9",
+      "name": "Mark Alert Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Alert endpoint failed after n8n retries: keep the full record, flag it, still log it.\n// Nothing is silently dropped \u2014 the log row is the dead-letter queue the client can replay.\nconst e = $('Classify Urgency').first().json;\nconst err = $input.first().json;\nreturn [{ json: { ...e, alertDelivery: 'failed', deliveryError: String(err.error?.message || err.message || JSON.stringify(err)).slice(0,500) } }];"
+      },
+      "id": "d28d5648-a547-40cc-b5cd-5a6234804e83",
+      "name": "Dead Letter (alert failed)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map(i => ({ json: { ...i.json, alertDelivery: 'not_required' } }));"
+      },
+      "id": "21cf473d-3e1b-4f90-b11c-791f7f8a39a1",
+      "name": "No Alert Needed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://REPLACE_ME_log-webhook.example.com/email-log",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.idempotencyKey || $json.leadId || $json.messageId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "6b8427ee-ef87-43a7-932d-3868964f7a64",
+      "name": "Append Log Row",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -80
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $('Classify Urgency').first().json;\nlet delivery = 'not_required';\nfor (const n of ['Mark Alert Sent','Dead Letter (alert failed)','No Alert Needed']) {\n  try { const j = $(n).first().json; if (j && j.alertDelivery) delivery = j.alertDelivery; } catch (_) {}\n}\nreturn [{ json: { ok: true, idempotencyKey: e.idempotencyKey, urgency: e.urgency, category: e.category,\n  score: e.score, reasons: e.reasons, respondBy: e.respondBy, alertDelivery: delivery, logged: true } }];"
+      },
+      "id": "995adf60-d4c5-45d7-8e8b-14cb5f6ecf54",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $('Classify Urgency').first().json;\nreturn [{ json: { ok: false, idempotencyKey: e.idempotencyKey, urgency: e.urgency, category: e.category,\n  score: e.score, logged: false, error: 'log endpoint failed after retries \u2014 execution retained in n8n for replay' } }];"
+      },
+      "id": "01de2ea1-8a07-4a55-a823-e98dea92a242",
+      "name": "Log Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "d269282d-b015-4d58-b7f4-0f2f2885e1b5",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1800,
+        -80
+      ]
+    }
+  ],
+  "connections": {
+    "Inbound Email": {
+      "main": [
+        [
+          {
+            "node": "Normalize + Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + Validate": {
+      "main": [
+        [
+          {
+            "node": "Valid email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid email?": {
+      "main": [
+        [
+          {
+            "node": "Classify Urgency",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Rejection": {
+      "main": [
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Urgency": {
+      "main": [
+        [
+          {
+            "node": "Needs alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs alert?": {
+      "main": [
+        [
+          {
+            "node": "Send Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Alert Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dead Letter (alert failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Alert Sent": {
+      "main": [
+        [
+          {
+            "node": "Append Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter (alert failed)": {
+      "main": [
+        [
+          {
+            "node": "Append Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Alert Needed": {
+      "main": [
+        [
+          {
+            "node": "Append Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Log Row": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveExecutionProgress": true
+  }
+}
